@@ -25,7 +25,7 @@
   var SRI = 'sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB';
   var q = new URLSearchParams(location.hash.slice(1));
   var origin = q.get('o') || '', nonce = q.get('n') || '', many = q.get('m') === '1';
-  var stream = null, turn = 0, last = '', seen = 0;
+  var stream = null, turn = 0, last = '', seen = 0, rows = {};
   var vid = document.getElementById('vid'), cams = document.getElementById('cams');
   function say(t) { document.getElementById('say').textContent = t; }
   document.getElementById('shut').onclick = function () { window.close(); };
@@ -47,10 +47,21 @@
     if (!window.opener || window.opener.closed) { say('The system page was closed. Close this window.'); return; }
     window.opener.postMessage({ ems: 'scan', n: nonce, code: code }, origin);
     beep();
-    var li = document.createElement('li'); li.textContent = code; document.getElementById('log').prepend(li);
-    say(many ? 'Sent ' + code + '. Show the next item.' : 'Sent ' + code + '.');
-    if (!many) setTimeout(function () { window.close(); }, 400);
+    var li = document.createElement('li'); document.getElementById('log').prepend(li); rows[code] = li;
+    show(code, '');
+    if (!many) setTimeout(function () { window.close(); }, 1500);
   }
+  // A product QR label reads ITM|number|name|price. The system also sends the name back for plain barcodes.
+  function show(code, name) {
+    var p = /^ITM\|/i.test(code) ? code.split('|') : null, num = p ? p[1] : code, what = name || (p && p[2]) || '';
+    if (rows[code]) rows[code].textContent = what ? what + ' (' + num + ')' : num;
+    say('Sent ' + (what || num) + (many ? '. Show the next item.' : '.'));
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (e.source !== window.opener || e.origin !== origin || d.ems !== 'scanned' || d.n !== nonce) return;
+    show(String(d.code || ''), String(d.name || '').slice(0, 120));
+  });
   function zxing() {
     return new Promise(function (res, rej) {
       if (window.ZXing) return res(window.ZXing);
