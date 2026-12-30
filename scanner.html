@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Camera scanner</title>
+<style>
+  body{font-family:Arial,sans-serif;margin:0;padding:12px;background:#f5f7f8;color:#17242b}
+  video{width:100%;max-height:55vh;background:#000;border-radius:8px}
+  select,button{font-size:15px;padding:8px;border-radius:6px;border:1px solid #c5d0d4;background:#fff}
+  #say{min-height:2.6em}
+  li{font-size:13px}
+</style>
+</head>
+<body>
+<h3 style="margin:0 0 8px">Camera scanner</h3>
+<p><select id="cams" aria-label="Camera"><option value="">Default camera</option></select> <button id="shut" type="button">Close</button></p>
+<video id="vid" playsinline muted></video>
+<p id="say" aria-live="polite">Starting the camera&hellip;</p>
+<ul id="log"></ul>
+<script>
+(function () {
+  var ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+  var SRI = 'sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB';
+  var q = new URLSearchParams(location.hash.slice(1));
+  var origin = q.get('o') || '', nonce = q.get('n') || '', many = q.get('m') === '1';
+  var stream = null, turn = 0, last = '', seen = 0;
+  var vid = document.getElementById('vid'), cams = document.getElementById('cams');
+  function say(t) { document.getElementById('say').textContent = t; }
+  document.getElementById('shut').onclick = function () { window.close(); };
+
+  // Codes are only ever handed back to the Apps Script page (or a copy of the system on this computer) that opened this window.
+  var trusted = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/i.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (!window.opener || !trusted || !nonce) { say('Open this window with the Scan button inside the system.'); return; }
+
+  function beep() {
+    try {
+      var C = window.AudioContext || window.webkitAudioContext, a = window._a || (window._a = new C()), o = a.createOscillator(), g = a.createGain();
+      o.frequency.value = 1200; g.gain.value = 0.12; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.09);
+    } catch (e) {}
+  }
+  function hit(code) {
+    var now = Date.now(), same = code === last && now - seen < 1500;
+    last = code; seen = now;
+    if (same) return;
+    if (!window.opener || window.opener.closed) { say('The system page was closed. Close this window.'); return; }
+    window.opener.postMessage({ ems: 'scan', n: nonce, code: code }, origin);
+    beep();
+    var li = document.createElement('li'); li.textContent = code; document.getElementById('log').prepend(li);
+    say(many ? 'Sent ' + code + '. Show the next item.' : 'Sent ' + code + '.');
+    if (!many) setTimeout(function () { window.close(); }, 400);
+  }
+  function zxing() {
+    return new Promise(function (res, rej) {
+      if (window.ZXing) return res(window.ZXing);
+      var s = document.createElement('script'); s.src = ZXING; s.integrity = SRI; s.crossOrigin = 'anonymous';
+      s.onload = function () { res(window.ZXing); }; s.onerror = function () { rej(new Error('The barcode reader could not be loaded. Check the internet connection.')); };
+      document.head.appendChild(s);
+    });
+  }
+  async function reader() {
+    if (window.BarcodeDetector) {
+      try {
+        var f = await BarcodeDetector.getSupportedFormats();
+        if (f && f.length) { var det = new BarcodeDetector(); return async function () { var r = await det.detect(vid); return r && r.length ? r[0].rawValue : ''; }; }
+      } catch (e) {}
+    }
+    var Z = await zxing(), r = new Z.MultiFormatReader(), hints = new Map(), cv = document.createElement('canvas');
+    hints.set(Z.DecodeHintType.TRY_HARDER, true); r.setHints(hints);
+    return async function () {
+      var w = vid.videoWidth, h = vid.videoHeight; if (!w || !h) return '';
+      var k = Math.min(1, 1280 / Math.max(w, h)); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+      cv.getContext('2d', { willReadFrequently: true }).drawImage(vid, 0, 0, cv.width, cv.height);
+      try { return r.decodeWithState(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cv)))).getText(); } catch (e) { return ''; }
+    };
+  }
+  async function start(id) {
+    var mine = ++turn;
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    try {
+      var size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: Object.assign(id ? { deviceId: { exact: id } } : { facingMode: 'environment' }, size) }); }
+      catch (e) { if (!id) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: size }); }
+      vid.srcObject = stream; await vid.play();
+      if (id) { try { localStorage.setItem('camera', id); } catch (e) {} }
+      var using = (stream.getVideoTracks()[0].getSettings() || {}).deviceId;
+      var list = (await navigator.mediaDevices.enumerateDevices()).filter(function (d) { return d.kind === 'videoinput'; });
+      cams.textContent = '';
+      list.forEach(function (d, i) { var o = new Option(d.label || 'Camera ' + (i + 1), d.deviceId); o.selected = d.deviceId === using; cams.add(o); });
+      var read = await reader();
+      say('Hold the barcode or QR code flat in front of the camera.');
+      (async function tick() {
+        if (mine !== turn) return;
+        var t = ''; try { t = await read(); } catch (e) {}
+        if (mine !== turn) return;
+        if (t) hit(t);
+        setTimeout(tick, 180);
+      })();
+    } catch (e) {
+      say(e.name === 'NotAllowedError' ? 'Allow camera access for this window, then press Scan again.' : (e.name === 'NotFoundError' ? 'No camera was found on this computer.' : (e.name === 'NotReadableError' ? 'The camera is being used by another program.' : 'Could not start the camera: ' + e.message)));
+    }
+  }
+  cams.onchange = function () { start(cams.value); };
+  var saved = ''; try { saved = localStorage.getItem('camera') || ''; } catch (e) {}
+  start(saved);
+})();
+</script>
+</body>
+</html>
